@@ -1,0 +1,25 @@
+services:
+  aws-emulator:
+    image: ${AWS_EMULATOR_IMAGE:-aws-emulator:local}
+    build:
+      context: .
+      args:
+        # Release tag or branch of github.com/aws/aws-emulator
+        EMULATOR_REF: ${EMULATOR_REF:-main}
+    container_name: aws-emulator
+    # Flags go after the image name. Telemetry is on by default; it is switched off here.
+    command: ["--telemetry", "off"]
+    environment:
+      EMULATOR_BIND_ADDRESS: 0.0.0.0
+    ports:
+      # HTTPS with a self-signed certificate. Published on the host loopback only.
+      # Requires Docker Engine 28.0.0+: older engines can expose 127.0.0.1 bindings to
+      # hosts on the same L2 network (see README).
+      - "127.0.0.1:9297:9297"
+    read_only: true
+    tmpfs:
+      - /home/nonroot:uid=65532,gid=65532
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

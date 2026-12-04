@@ -1,0 +1,192 @@
+name: Release emulator image
+
+on:
+  schedule:
+    - cron: "0 3 1 * *" # 03:00 UTC on the 1st of every month
+  workflow_dispatch:
+    inputs:
+      emulator_ref:
+        description: "aws-emulator tag or branch to build (default: latest release)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+      sha: ${{ steps.ref.outputs.sha }}
+      tag: ${{ steps.ref.outputs.tag }}
+      is_latest: ${{ steps.ref.outputs.is_latest }}
+      date: ${{ steps.ref.outputs.date }}
+      image: ${{ steps.ref.outputs.image }}
+    steps:
+      - id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.emulator_ref }}
+        run: |
+          latest=$(gh api repos/aws/aws-emulator/releases/latest --jq .tag_name)
+          ref="$INPUT_REF"
+          [ -n "$ref" ] || ref="$latest"
+          [ -n "$ref" ] || { echo "could not resolve emulator ref" >&2; exit 1; }
+
+          # Resolve once to an immutable commit so both architectures build the same source.
+          # Annotated tag (peeled) wins over lightweight tag, which wins over branch.
+          sha=$(git ls-remote https://github.com/aws/aws-emulator.git \
+                  "refs/tags/$ref^{}" "refs/tags/$ref" "refs/heads/$ref" |
+                awk '{print $1}' | head -n1)
+          [ -n "$sha" ] || { echo "could not resolve $ref to a commit" >&2; exit 1; }
+
+          # Docker-valid tag: branch names may contain "/" and other illegal characters.
+          tag=$(printf '%s' "$ref" | sed 's/[^A-Za-z0-9_.-]/-/g; s/^[.-]*//' | cut -c1-128)
+          [ -n "$tag" ] || { echo "could not derive a docker tag from $ref" >&2; exit 1; }
+
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Only the newest upstream release may move the shared "latest" tag.
+          [ "$ref" = "$latest" ] && echo "is_latest=true" >> "$GITHUB_OUTPUT" || echo "is_latest=false" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE,,}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y.%m)" >> "$GITHUB_OUTPUT"
+
+  # Each architecture builds on a native runner. Compiling the whole emulator
+  # (one crate per AWS service) under QEMU emulation would take many hours.
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            suffix: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            suffix: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            EMULATOR_REF=${{ needs.prepare.outputs.ref }}
+            EMULATOR_SHA=${{ needs.prepare.outputs.sha }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.suffix }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.suffix }}
+          provenance: false
+
+      - name: Export digest
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.suffix }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    # Serialize publication so overlapping runs cannot interleave updates of shared tags.
+    concurrency:
+      group: publish-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create multi-arch manifest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE_LC: ${{ needs.prepare.outputs.image }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_LATEST: ${{ needs.prepare.outputs.is_latest }}
+          DATE: ${{ needs.prepare.outputs.date }}
+        run: |
+          tags=("$TAG" "$DATE")
+          [ "$IS_LATEST" = "true" ] && tags+=(latest)
+          args=()
+          for t in "${tags[@]}"; do args+=(-t "$IMAGE_LC:$t"); done
+          docker buildx imagetools create "${args[@]}" \
+            $(printf "$IMAGE_LC@sha256:%s " *)
+
+          # Reconcile: every alias must point at the same manifest. A rerun after an
+          # interrupted push recreates all tags above, so a mismatch fails the job.
+          want=$(docker buildx imagetools inspect "$IMAGE_LC:$TAG" --format '{{json .Manifest.Digest}}')
+          for t in "${tags[@]}"; do
+            got=$(docker buildx imagetools inspect "$IMAGE_LC:$t" --format '{{json .Manifest.Digest}}')
+            [ "$got" = "$want" ] || { echo "tag $t points at $got, expected $want" >&2; exit 1; }
+          done
+
+      - name: Inspect manifest
+        env:
+          IMAGE_LC: ${{ needs.prepare.outputs.image }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: docker buildx imagetools inspect "$IMAGE_LC:$TAG"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_LC: ${{ needs.prepare.outputs.image }}
+          REF: ${{ needs.prepare.outputs.ref }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          DATE: ${{ needs.prepare.outputs.date }}
+        run: |
+          tag="$DATE-$TAG"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && exit 0
+          if ! gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+            --title "$tag" \
+            --notes "Image \`$IMAGE_LC:$TAG\` (linux/amd64, linux/arm64), built from [aws/aws-emulator $REF](https://github.com/aws/aws-emulator/commit/$SHA)."; then
+            # A concurrent run may have created it between view and create.
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1
+          fi
