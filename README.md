@@ -18,6 +18,8 @@ To build a specific emulator release: `EMULATOR_REF=v1.0.1046 docker compose up 
 
 The emulator serves HTTPS with a self-signed certificate on `https://127.0.0.1:9297`. Health check: `GET /__admin/health`.
 
+> **Docker Engine 28.0.0 or newer is required** for the loopback-only port binding to hold. On older engines a `127.0.0.1` published port can be reachable from other hosts on the same layer-2 network. If you must use an older engine, block inbound access to port 9297 with a host firewall rule (for example in the `DOCKER-USER` iptables chain).
+
 ```sh
 curl -k https://127.0.0.1:9297/__admin/health
 

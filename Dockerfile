@@ -6,13 +6,23 @@ FROM rust:1-bookworm AS build
 
 # Release tag (e.g. v1.0.1046) or branch of github.com/aws/aws-emulator to build.
 ARG EMULATOR_REF=main
+# Optional commit SHA. When set it takes precedence over the ref, so every
+# architecture builds the same source (and the layer cache keys on the commit).
+ARG EMULATOR_SHA=
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git build-essential pkg-config cmake clang \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-RUN git clone --depth 1 --branch "${EMULATOR_REF}" https://github.com/aws/aws-emulator.git .
+RUN if [ -n "${EMULATOR_SHA}" ]; then \
+      git init -q . \
+   && git remote add origin https://github.com/aws/aws-emulator.git \
+   && git fetch --depth 1 origin "${EMULATOR_SHA}" \
+   && git checkout -q FETCH_HEAD; \
+    else \
+      git clone --depth 1 --branch "${EMULATOR_REF}" https://github.com/aws/aws-emulator.git .; \
+    fi
 
 # The workspace has one crate per AWS service; keep the build lean:
 # no debuginfo, no LTO, many codegen units (less RAM and disk, faster build).
