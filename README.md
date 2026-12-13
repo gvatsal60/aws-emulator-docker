@@ -5,20 +5,22 @@ Runs [aws/aws-emulator](https://github.com/aws/aws-emulator), a local emulator o
 ## Run locally
 
 ```sh
-docker compose up --build        # builds from source; the first build takes a long time
+scripts/up.sh                    # builds from source; the first build takes a long time
 ```
+
+`scripts/up.sh` checks the Docker Engine version and refuses to start on versions older than 28.0.0 (see the note below), then runs `docker compose up --build`. Extra arguments replace `--build`.
 
 To use a published image instead of building:
 
 ```sh
-AWS_EMULATOR_IMAGE=ghcr.io/<owner>/<repo>:latest docker compose up --no-build
+AWS_EMULATOR_IMAGE=ghcr.io/<owner>/<repo>:latest scripts/up.sh --no-build
 ```
 
-To build a specific emulator release: `EMULATOR_REF=v1.0.1046 docker compose up --build`.
+To build a specific emulator release: `EMULATOR_REF=v1.0.1046 scripts/up.sh`.
 
 The emulator serves HTTPS with a self-signed certificate on `https://127.0.0.1:9297`. Health check: `GET /__admin/health`.
 
-> **Docker Engine 28.0.0 or newer is required** for the loopback-only port binding to hold. On older engines a `127.0.0.1` published port can be reachable from other hosts on the same layer-2 network. If you must use an older engine, block inbound access to port 9297 with a host firewall rule (for example in the `DOCKER-USER` iptables chain).
+> **Docker Engine 28.0.0 or newer is required** (enforced by `scripts/up.sh`) for the loopback-only port binding to hold. On older engines a `127.0.0.1` published port can be reachable from other hosts on the same layer-2 network. If you must use an older engine, block inbound access to port 9297 with a host firewall rule (for example in the `DOCKER-USER` iptables chain), then start with `AWS_EMULATOR_ALLOW_OLD_DOCKER=1 scripts/up.sh`. Running `docker compose` directly skips this check.
 
 ```sh
 curl -k https://127.0.0.1:9297/__admin/health

@@ -39,9 +39,12 @@ jobs:
 
           # Resolve once to an immutable commit so both architectures build the same source.
           # Annotated tag (peeled) wins over lightweight tag, which wins over branch.
-          sha=$(git ls-remote https://github.com/aws/aws-emulator.git \
-                  "refs/tags/$ref^{}" "refs/tags/$ref" "refs/heads/$ref" |
-                awk '{print $1}' | head -n1)
+          refs=$(git ls-remote https://github.com/aws/aws-emulator.git \
+                   "refs/tags/$ref^{}" "refs/tags/$ref" "refs/heads/$ref")
+          # ls-remote output is sorted by ref name, not by argument order, so pick explicitly.
+          sha=$(printf '%s\n' "$refs" | awk -v r="$ref" '$2 == "refs/tags/" r "^{}" {print $1}' | head -n1)
+          [ -n "$sha" ] || sha=$(printf '%s\n' "$refs" | awk -v r="$ref" '$2 == "refs/tags/" r {print $1}' | head -n1)
+          [ -n "$sha" ] || sha=$(printf '%s\n' "$refs" | awk -v r="$ref" '$2 == "refs/heads/" r {print $1}' | head -n1)
           [ -n "$sha" ] || { echo "could not resolve $ref to a commit" >&2; exit 1; }
 
           # Docker-valid tag: branch names may contain "/" and other illegal characters.
@@ -156,8 +159,9 @@ jobs:
           [ "$IS_LATEST" = "true" ] && tags+=(latest)
           args=()
           for t in "${tags[@]}"; do args+=(-t "$IMAGE_LC:$t"); done
-          docker buildx imagetools create "${args[@]}" \
-            $(printf "$IMAGE_LC@sha256:%s " *)
+          srcs=()
+          for d in *; do srcs+=("$IMAGE_LC@sha256:$d"); done
+          docker buildx imagetools create "${args[@]}" "${srcs[@]}"
 
           # Reconcile: every alias must point at the same manifest. A rerun after an
           # interrupted push recreates all tags above, so a mismatch fails the job.
