@@ -34,6 +34,7 @@ aws s3 ls --no-verify-ssl
 See the [emulator README](https://github.com/aws/aws-emulator#readme) for how to point SDKs at it.
 
 Notes:
+
 - `docker-compose.yml` passes `--telemetry off`. The emulator sends usage telemetry by default. Remove the `command` line to enable it.
 - The container binds `0.0.0.0` (required inside a container), but the port is published on host loopback only. Change the `ports` mapping to expose it further.
 - The image has no `HEALTHCHECK` because distroless contains no curl or shell.

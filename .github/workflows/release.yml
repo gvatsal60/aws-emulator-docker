@@ -1,5 +1,4 @@
 name: Release emulator image
-
 on:
   schedule:
     - cron: "0 3 1 * *" # 03:00 UTC on the 1st of every month
@@ -9,13 +8,10 @@ on:
         description: "aws-emulator tag or branch to build (default: latest release)"
         required: false
         type: string
-
 permissions:
   contents: read
-
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-
 jobs:
   prepare:
     runs-on: ubuntu-24.04
@@ -58,7 +54,6 @@ jobs:
           [ "$ref" = "$latest" ] && echo "is_latest=true" >> "$GITHUB_OUTPUT" || echo "is_latest=false" >> "$GITHUB_OUTPUT"
           echo "image=${IMAGE,,}" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y.%m)" >> "$GITHUB_OUTPUT"
-
   # Each architecture builds on a native runner. Compiling the whole emulator
   # (one crate per AWS service) under QEMU emulation would take many hours.
   build:
@@ -80,22 +75,18 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune --all --force || true
           df -h /
-
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - id: build
         uses: docker/build-push-action@v6
         with:
@@ -108,20 +99,17 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.suffix }}
           cache-to: type=gha,mode=max,scope=${{ matrix.suffix }}
           provenance: false
-
       - name: Export digest
         run: |
           mkdir -p "${{ runner.temp }}/digests"
           digest="${{ steps.build.outputs.digest }}"
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
-
       - uses: actions/upload-artifact@v4
         with:
           name: digests-${{ matrix.suffix }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
-
   publish:
     needs: [prepare, build]
     runs-on: ubuntu-24.04
@@ -138,15 +126,12 @@ jobs:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
-
       - uses: docker/setup-buildx-action@v3
-
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Create multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
         env:
@@ -170,13 +155,11 @@ jobs:
             got=$(docker buildx imagetools inspect "$IMAGE_LC:$t" --format '{{json .Manifest.Digest}}')
             [ "$got" = "$want" ] || { echo "tag $t points at $got, expected $want" >&2; exit 1; }
           done
-
       - name: Inspect manifest
         env:
           IMAGE_LC: ${{ needs.prepare.outputs.image }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: docker buildx imagetools inspect "$IMAGE_LC:$TAG"
-
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
